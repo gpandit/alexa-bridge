@@ -186,49 +186,66 @@ def pulisci(t):
     return t
 
 def visual_document(testo, domanda=""):
-    """APL card for Echo Show. Visuals are derived only from the answer text.
+    """Render a grounded, text-first APL card for a question category.
 
-    Weather/calendar receive distinct visual treatments; the generic fallback
-    works for every other question. This does not create live weather or calendar data.
+    No external images or unverified numbers are fabricated. The underlying
+    answer remains available to non-screen Alexa devices as spoken SSML.
     """
     question = (domanda or "").strip()[:100]
     body = (testo or "").strip()[:1400]
     q = question.lower()
-    weather = any(w in q for w in ("weather", "forecast", "temperature", "rain", "clima", "meteo", "tempo fa"))
-    calendar = any(w in q for w in ("calendar", "schedule", "appointment", "meeting", "agenda", "calendario", "appuntamenti"))
-    category = "Weather" if weather else "Calendar" if calendar else "AI Bridge"
-    # Show a temperature only when the spoken answer actually contains one.
-    match = re.search(r"(?<!\\w)(-?\\d{1,3}(?:[.,]\\d+)?)\\s*(°\\s*[CF]|degrees?\\s+(?:Celsius|Fahrenheit))\\b?", body, re.I)
-    items = [{"type": "Text", "text": category.upper(), "fontSize": "20dp",
-              "color": "#8CE8FF", "fontWeight": "bold", "maxLines": 1},
-             {"type": "Text", "text": question or category, "fontSize": "27dp",
-              "color": "#FFFFFF", "fontWeight": "bold", "maxLines": 2,
-              "spacing": "10dp"}]
-    if weather and match:
-        items.append({"type": "Text", "text": match.group(0), "fontSize": "56dp",
-                      "fontWeight": "bold", "color": "#FFFFFF", "maxLines": 1,
-                      "spacing": "10dp"})
-    if calendar:
-        # Calendar entries remain plain text until an authorised calendar
-        # integration supplies structured events.
-        items.append({"type": "Text", "text": "Your schedule", "fontSize": "20dp",
-                      "color": "#8CE8FF", "spacing": "10dp"})
+    categories = (
+        ("weather", ("weather", "forecast", "temperature", "rain", "meteo", "clima", "tempo fa")),
+        ("calendar", ("calendar", "schedule", "appointment", "meeting", "agenda", "calendario", "appuntamenti")),
+        ("recipe", ("recipe", "cook", "ingredients", "bake", "ricetta", "ingredienti")),
+        ("sports", ("score", "match", "football", "cricket", "tennis", "league", "basketball", "sport", "partita")),
+        ("news", ("news", "headlines", "breaking", "notizie", "giornale")),
+        ("music", ("song", "music", "artist", "album", "singer", "canzone", "musica")),
+        ("knowledge", ("who is", "what is", "explain", "tell me about", "chi è", "cos'è", "spiega")),
+        ("timer", ("timer", "countdown", "reminder", "alarm", "promemoria", "sveglia")),
+        ("smart home", ("lights", "thermostat", "air conditioning", "switch", "lamp", "luci", "accendi", "spegni")),
+    )
+    category = next((name for name, words in categories if any(w in q for w in words)), "answer")
+    labels = {"weather": "WEATHER", "calendar": "CALENDAR", "recipe": "RECIPE",
+              "sports": "SPORTS", "news": "NEWS", "music": "MUSIC",
+              "knowledge": "KNOWLEDGE", "timer": "TIMERS & REMINDERS",
+              "smart home": "SMART HOME", "answer": "AI BRIDGE"}
+    items = [
+        {"type": "Text", "text": labels[category], "fontSize": "20dp",
+         "color": "#8CE8FF", "fontWeight": "bold", "maxLines": 1},
+        {"type": "Text", "text": question or "AI Bridge", "fontSize": "27dp",
+         "color": "#FFFFFF", "fontWeight": "bold", "maxLines": 2, "spacing": "10dp"},
+    ]
+    # Only highlight a temperature actually present in the generated answer.
+    if category == "weather":
+        match = re.search(r"(-?\\d{1,3}(?:[.,]\\d+)?)\\s*(?:°\\s*[CF]|degrees?\\s+(?:Celsius|Fahrenheit))", body, re.I)
+        if match:
+            items.append({"type": "Text", "text": match.group(0), "fontSize": "54dp",
+                          "fontWeight": "bold", "color": "#FFFFFF", "maxLines": 1,
+                          "spacing": "10dp"})
+    # Structured data and media will be added when trusted APIs are connected.
+    # A label is not evidence of a live score, a running timer or calendar access.
     items.append({"type": "Text", "text": body, "fontSize": "23dp",
-                  "maxLines": 11 if not (weather and match) else 7,
-                  "spacing": "14dp", "color": "#FFFFFF"})
+                  "maxLines": 9, "spacing": "14dp", "color": "#FFFFFF"})
     return {"type": "APL", "version": "1.8", "theme": "dark",
             "mainTemplate": {"parameters": ["payload"], "items": [{
                 "type": "Container", "width": "100%", "height": "100%",
                 "paddingLeft": "5vw", "paddingRight": "5vw",
-                "paddingTop": "4vh", "paddingBottom": "4vh",
-                "items": items}]}}
+                "paddingTop": "4vh", "paddingBottom": "4vh", "items": items}]}}
 
 
 def risposta(testo, ascolta=None, attr=None, fine=False, visual=None, apl_supported=False):
-    r = {"outputSpeech": {"type": "SSML", "ssml": "<speak>%s</speak>" % escape(testo)}, "shouldEndSession": fine}
+    r = {"outputSpeech": {"type": "SSML", "ssml": "<speak>%s</speak>" % escape(testo)},
+         "shouldEndSession": fine}
     if ascolta and not fine:
-        r["reprompt"] = {"outputSpeech": {"type": "SSML", "ssml": "<speak>%s</speak>" % escape(ascolta)}}
-    if visual and apl_supported:\n        r["directives"] = [{"type": "Alexa.Presentation.APL.RenderDocument",\n                            "token": "ai-bridge-answer", "document": visual_document(visual, (attr or {}).get("_visual_question", ""))}]\n    return {"version": "1.0", "sessionAttributes": attr or {}, "response": r}
+        r["reprompt"] = {"outputSpeech": {"type": "SSML",
+                         "ssml": "<speak>%s</speak>" % escape(ascolta)}}
+    if visual and apl_supported:
+        r["directives"] = [{"type": "Alexa.Presentation.APL.RenderDocument",
+                            "token": "ai-bridge-answer",
+                            "document": visual_document(visual, (attr or {}).get("_visual_question", ""))}]
+    return {"version": "1.0", "sessionAttributes": attr or {}, "response": r}
+
 
 # ---------- slow answers: the model keeps working in the background, the user asks "allora?" (so?) to hear it
 ATTESA = float(os.environ.get("ATTESA_MAX", "6.0"))            # beyond this, Alexa says "I'm thinking, ask me in a moment"
