@@ -218,7 +218,7 @@ def visual_document(testo, domanda=""):
     ]
     # Only highlight a temperature actually present in the generated answer.
     if category == "weather":
-        match = re.search(r"(-?\\d{1,3}(?:[.,]\\d+)?)\\s*(?:°\\s*[CF]|degrees?\\s+(?:Celsius|Fahrenheit))", body, re.I)
+        match = re.search(r"(-?\d{1,3}(?:[.,]\d+)?)\s*(?:°\s*[CF]|degrees?\s+(?:Celsius|Fahrenheit))", body, re.I)
         if match:
             items.append({"type": "Text", "text": match.group(0), "fontSize": "54dp",
                           "fontWeight": "bold", "color": "#FFFFFF", "maxLines": 1,
