@@ -185,11 +185,30 @@ def pulisci(t):
         t = t[:700].rsplit(" ", 1)[0] + "."
     return t
 
-def risposta(testo, ascolta=None, attr=None, fine=False):
+def visual_document(testo, domanda=""):
+    """Generic APL answer card. No fabricated facts or external images."""
+    title = (domanda or "AI Bridge").strip()[:100]
+    body = (testo or "").strip()[:1400]
+    return {
+        "type": "APL", "version": "1.8", "theme": "dark",
+        "mainTemplate": {"parameters": ["payload"], "items": [{
+            "type": "Container", "width": "100%", "height": "100%",
+            "paddingLeft": "5vw", "paddingRight": "5vw",
+            "paddingTop": "5vh", "paddingBottom": "5vh",
+            "items": [
+                {"type": "Text", "text": title, "fontSize": "28dp",
+                 "fontWeight": "bold", "maxLines": 2, "color": "#8CE8FF"},
+                {"type": "Text", "text": body, "fontSize": "24dp",
+                 "maxLines": 12, "spacing": "16dp", "color": "#FFFFFF"}
+            ]
+        }]}
+    }
+
+def risposta(testo, ascolta=None, attr=None, fine=False, visual=None, apl_supported=False):
     r = {"outputSpeech": {"type": "SSML", "ssml": "<speak>%s</speak>" % escape(testo)}, "shouldEndSession": fine}
     if ascolta and not fine:
         r["reprompt"] = {"outputSpeech": {"type": "SSML", "ssml": "<speak>%s</speak>" % escape(ascolta)}}
-    return {"version": "1.0", "sessionAttributes": attr or {}, "response": r}
+    if visual and apl_supported:\n        r["directives"] = [{"type": "Alexa.Presentation.APL.RenderDocument",\n                            "token": "ai-bridge-answer", "document": visual_document(visual, (attr or {}).get("_visual_question", ""))}]\n    return {"version": "1.0", "sessionAttributes": attr or {}, "response": r}
 
 # ---------- slow answers: the model keeps working in the background, the user asks "allora?" (so?) to hear it
 ATTESA = float(os.environ.get("ATTESA_MAX", "6.0"))            # beyond this, Alexa says "I'm thinking, ask me in a moment"
@@ -269,14 +288,14 @@ def avvia(uid, hist, chi=None):
     threading.Thread(target=calcola, args=(lav,), daemon=True).start()
     return lav
 
-def consegna(uid, lav, attr, inizio=""):
+def consegna(uid, lav, attr, inizio="", apl_supported=False):
     with _lock:
         if _lavori.get(uid) is lav:
             del _lavori[uid]
     if lav["risposta"]:
         nota = ("\n[%s: %s]" % (L.t("azioni"), "; ".join(lav["azioni"]))) if lav.get("azioni") else ""
         attr["h"] = (lav["hist"] + [{"role": "assistant", "content": lav["risposta"] + nota}])[-MAXH:]
-        return risposta(inizio + lav["risposta"], L.t("altro"), attr)
+        return risposta(inizio + lav["risposta"], L.t("altro"), attr, visual=lav["risposta"], apl_supported=apl_supported)
     return risposta(L.t("fallita"), L.t("cosa_vuoi"), attr)
 
 def ancora(attr, prima_volta):
@@ -284,7 +303,7 @@ def ancora(attr, prima_volta):
         return risposta(L.t("penso"), L.t("vuoi_risposta"), attr)
     return risposta(L.t("penso_ancora"), L.t("vuoi_risposta"), attr)
 
-def chiedi_risposta(uid, attr, resta):
+def chiedi_risposta(uid, attr, resta, apl_supported=False):
     lav = pendente(uid)
     if not lav:
         return risposta(L.t("nessuna_attesa"), L.t("cosa_vuoi"), attr)
@@ -305,7 +324,7 @@ def gestisci(d, t_req=None):
         lav = pendente(uid)
         finito = bool(lav) and lav["evento"].is_set()     # read once: the job may finish meanwhile
         if finito and lav["risposta"]:
-            return consegna(uid, lav, attr, L.t("risposta_prima"))
+            return consegna(uid, lav, attr, L.t("risposta_prima"), apl_supported)
         if finito:
             scarta(uid, lav)    # failed in the background: forget it, or a later "si'" would hear the error
         elif lav:
@@ -330,7 +349,7 @@ def gestisci(d, t_req=None):
     elif nome == "AMAZON.NoIntent" and not in_sospeso:
         q_sino = L.t("no")
     elif nome in ("AttesaIntent", "AMAZON.YesIntent"):
-        return chiedi_risposta(uid, attr, resta())
+        return chiedi_risposta(uid, attr, resta(), apl_supported)
     if nome == "AMAZON.NoIntent" and not q_sino:
         scarta(uid, lav)
         return risposta(L.t("va_bene"), L.t("cosa_vuoi"), attr)
@@ -344,7 +363,7 @@ def gestisci(d, t_req=None):
         return risposta(L.t("ripeti"), L.t("ripeti_breve"), attr)
     if q.strip().lower().strip("?!. ") in PAROLE_ATTESA and in_sospeso:
         return chiedi_risposta(uid, attr, resta())
-    lav = avvia(uid, (attr.get("h") or [])[-MAXH:] + [{"role": "user", "content": q}], persona(d))
+    attr["_visual_question"] = q[:100]\n    lav = avvia(uid, (attr.get("h") or [])[-MAXH:] + [{"role": "user", "content": q}], persona(d))
     if lav["evento"].wait(timeout=max(resta(), 0)):
         return consegna(uid, lav, attr)
     log.info("risposta lenta: la tengo da parte")
