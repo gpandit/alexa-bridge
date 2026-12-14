@@ -185,11 +185,67 @@ def pulisci(t):
         t = t[:700].rsplit(" ", 1)[0] + "."
     return t
 
-def risposta(testo, ascolta=None, attr=None, fine=False):
-    r = {"outputSpeech": {"type": "SSML", "ssml": "<speak>%s</speak>" % escape(testo)}, "shouldEndSession": fine}
+def visual_document(testo, domanda=""):
+    """Render a grounded, text-first APL card for a question category.
+
+    No external images or unverified numbers are fabricated. The underlying
+    answer remains available to non-screen Alexa devices as spoken SSML.
+    """
+    question = (domanda or "").strip()[:100]
+    body = (testo or "").strip()[:1400]
+    q = question.lower()
+    categories = (
+        ("weather", ("weather", "forecast", "temperature", "rain", "meteo", "clima", "tempo fa")),
+        ("calendar", ("calendar", "schedule", "appointment", "meeting", "agenda", "calendario", "appuntamenti")),
+        ("recipe", ("recipe", "cook", "ingredients", "bake", "ricetta", "ingredienti")),
+        ("sports", ("score", "match", "football", "cricket", "tennis", "league", "basketball", "sport", "partita")),
+        ("news", ("news", "headlines", "breaking", "notizie", "giornale")),
+        ("music", ("song", "music", "artist", "album", "singer", "canzone", "musica")),
+        ("knowledge", ("who is", "what is", "explain", "tell me about", "chi è", "cos'è", "spiega")),
+        ("timer", ("timer", "countdown", "reminder", "alarm", "promemoria", "sveglia")),
+        ("smart home", ("lights", "thermostat", "air conditioning", "switch", "lamp", "luci", "accendi", "spegni")),
+    )
+    category = next((name for name, words in categories if any(w in q for w in words)), "answer")
+    labels = {"weather": "WEATHER", "calendar": "CALENDAR", "recipe": "RECIPE",
+              "sports": "SPORTS", "news": "NEWS", "music": "MUSIC",
+              "knowledge": "KNOWLEDGE", "timer": "TIMERS & REMINDERS",
+              "smart home": "SMART HOME", "answer": "AI BRIDGE"}
+    items = [
+        {"type": "Text", "text": labels[category], "fontSize": "20dp",
+         "color": "#8CE8FF", "fontWeight": "bold", "maxLines": 1},
+        {"type": "Text", "text": question or "AI Bridge", "fontSize": "27dp",
+         "color": "#FFFFFF", "fontWeight": "bold", "maxLines": 2, "spacing": "10dp"},
+    ]
+    # Only highlight a temperature actually present in the generated answer.
+    if category == "weather":
+        match = re.search(r"(-?\d{1,3}(?:[.,]\d+)?)\s*(?:°\s*[CF]|degrees?\s+(?:Celsius|Fahrenheit))", body, re.I)
+        if match:
+            items.append({"type": "Text", "text": match.group(0), "fontSize": "54dp",
+                          "fontWeight": "bold", "color": "#FFFFFF", "maxLines": 1,
+                          "spacing": "10dp"})
+    # Structured data and media will be added when trusted APIs are connected.
+    # A label is not evidence of a live score, a running timer or calendar access.
+    items.append({"type": "Text", "text": body, "fontSize": "23dp",
+                  "maxLines": 9, "spacing": "14dp", "color": "#FFFFFF"})
+    return {"type": "APL", "version": "1.8", "theme": "dark",
+            "mainTemplate": {"parameters": ["payload"], "items": [{
+                "type": "Container", "width": "100%", "height": "100%",
+                "paddingLeft": "5vw", "paddingRight": "5vw",
+                "paddingTop": "4vh", "paddingBottom": "4vh", "items": items}]}}
+
+
+def risposta(testo, ascolta=None, attr=None, fine=False, visual=None, apl_supported=False):
+    r = {"outputSpeech": {"type": "SSML", "ssml": "<speak>%s</speak>" % escape(testo)},
+         "shouldEndSession": fine}
     if ascolta and not fine:
-        r["reprompt"] = {"outputSpeech": {"type": "SSML", "ssml": "<speak>%s</speak>" % escape(ascolta)}}
+        r["reprompt"] = {"outputSpeech": {"type": "SSML",
+                         "ssml": "<speak>%s</speak>" % escape(ascolta)}}
+    if visual and apl_supported:
+        r["directives"] = [{"type": "Alexa.Presentation.APL.RenderDocument",
+                            "token": "ai-bridge-answer",
+                            "document": visual_document(visual, (attr or {}).get("_visual_question", ""))}]
     return {"version": "1.0", "sessionAttributes": attr or {}, "response": r}
+
 
 # ---------- slow answers: the model keeps working in the background, the user asks "allora?" (so?) to hear it
 ATTESA = float(os.environ.get("ATTESA_MAX", "6.0"))            # beyond this, Alexa says "I'm thinking, ask me in a moment"
@@ -269,14 +325,14 @@ def avvia(uid, hist, chi=None):
     threading.Thread(target=calcola, args=(lav,), daemon=True).start()
     return lav
 
-def consegna(uid, lav, attr, inizio=""):
+def consegna(uid, lav, attr, inizio="", apl_supported=False):
     with _lock:
         if _lavori.get(uid) is lav:
             del _lavori[uid]
     if lav["risposta"]:
         nota = ("\n[%s: %s]" % (L.t("azioni"), "; ".join(lav["azioni"]))) if lav.get("azioni") else ""
         attr["h"] = (lav["hist"] + [{"role": "assistant", "content": lav["risposta"] + nota}])[-MAXH:]
-        return risposta(inizio + lav["risposta"], L.t("altro"), attr)
+        return risposta(inizio + lav["risposta"], L.t("altro"), attr, visual=lav["risposta"], apl_supported=apl_supported)
     return risposta(L.t("fallita"), L.t("cosa_vuoi"), attr)
 
 def ancora(attr, prima_volta):
@@ -284,7 +340,7 @@ def ancora(attr, prima_volta):
         return risposta(L.t("penso"), L.t("vuoi_risposta"), attr)
     return risposta(L.t("penso_ancora"), L.t("vuoi_risposta"), attr)
 
-def chiedi_risposta(uid, attr, resta):
+def chiedi_risposta(uid, attr, resta, apl_supported=False):
     lav = pendente(uid)
     if not lav:
         return risposta(L.t("nessuna_attesa"), L.t("cosa_vuoi"), attr)
@@ -305,7 +361,7 @@ def gestisci(d, t_req=None):
         lav = pendente(uid)
         finito = bool(lav) and lav["evento"].is_set()     # read once: the job may finish meanwhile
         if finito and lav["risposta"]:
-            return consegna(uid, lav, attr, L.t("risposta_prima"))
+            return consegna(uid, lav, attr, L.t("risposta_prima"), apl_supported)
         if finito:
             scarta(uid, lav)    # failed in the background: forget it, or a later "si'" would hear the error
         elif lav:
@@ -330,7 +386,7 @@ def gestisci(d, t_req=None):
     elif nome == "AMAZON.NoIntent" and not in_sospeso:
         q_sino = L.t("no")
     elif nome in ("AttesaIntent", "AMAZON.YesIntent"):
-        return chiedi_risposta(uid, attr, resta())
+        return chiedi_risposta(uid, attr, resta(), apl_supported)
     if nome == "AMAZON.NoIntent" and not q_sino:
         scarta(uid, lav)
         return risposta(L.t("va_bene"), L.t("cosa_vuoi"), attr)
@@ -344,7 +400,7 @@ def gestisci(d, t_req=None):
         return risposta(L.t("ripeti"), L.t("ripeti_breve"), attr)
     if q.strip().lower().strip("?!. ") in PAROLE_ATTESA and in_sospeso:
         return chiedi_risposta(uid, attr, resta())
-    lav = avvia(uid, (attr.get("h") or [])[-MAXH:] + [{"role": "user", "content": q}], persona(d))
+    attr["_visual_question"] = q[:100]\n    lav = avvia(uid, (attr.get("h") or [])[-MAXH:] + [{"role": "user", "content": q}], persona(d))
     if lav["evento"].wait(timeout=max(resta(), 0)):
         return consegna(uid, lav, attr)
     log.info("risposta lenta: la tengo da parte")
