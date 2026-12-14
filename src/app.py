@@ -186,23 +186,43 @@ def pulisci(t):
     return t
 
 def visual_document(testo, domanda=""):
-    """Generic APL answer card. No fabricated facts or external images."""
-    title = (domanda or "AI Bridge").strip()[:100]
+    """APL card for Echo Show. Visuals are derived only from the answer text.
+
+    Weather/calendar receive distinct visual treatments; the generic fallback
+    works for every other question. This does not create live weather or calendar data.
+    """
+    question = (domanda or "").strip()[:100]
     body = (testo or "").strip()[:1400]
-    return {
-        "type": "APL", "version": "1.8", "theme": "dark",
-        "mainTemplate": {"parameters": ["payload"], "items": [{
-            "type": "Container", "width": "100%", "height": "100%",
-            "paddingLeft": "5vw", "paddingRight": "5vw",
-            "paddingTop": "5vh", "paddingBottom": "5vh",
-            "items": [
-                {"type": "Text", "text": title, "fontSize": "28dp",
-                 "fontWeight": "bold", "maxLines": 2, "color": "#8CE8FF"},
-                {"type": "Text", "text": body, "fontSize": "24dp",
-                 "maxLines": 12, "spacing": "16dp", "color": "#FFFFFF"}
-            ]
-        }]}
-    }
+    q = question.lower()
+    weather = any(w in q for w in ("weather", "forecast", "temperature", "rain", "clima", "meteo", "tempo fa"))
+    calendar = any(w in q for w in ("calendar", "schedule", "appointment", "meeting", "agenda", "calendario", "appuntamenti"))
+    category = "Weather" if weather else "Calendar" if calendar else "AI Bridge"
+    # Show a temperature only when the spoken answer actually contains one.
+    match = re.search(r"(?<!\\w)(-?\\d{1,3}(?:[.,]\\d+)?)\\s*(°\\s*[CF]|degrees?\\s+(?:Celsius|Fahrenheit))\\b?", body, re.I)
+    items = [{"type": "Text", "text": category.upper(), "fontSize": "20dp",
+              "color": "#8CE8FF", "fontWeight": "bold", "maxLines": 1},
+             {"type": "Text", "text": question or category, "fontSize": "27dp",
+              "color": "#FFFFFF", "fontWeight": "bold", "maxLines": 2,
+              "spacing": "10dp"}]
+    if weather and match:
+        items.append({"type": "Text", "text": match.group(0), "fontSize": "56dp",
+                      "fontWeight": "bold", "color": "#FFFFFF", "maxLines": 1,
+                      "spacing": "10dp"})
+    if calendar:
+        # Calendar entries remain plain text until an authorised calendar
+        # integration supplies structured events.
+        items.append({"type": "Text", "text": "Your schedule", "fontSize": "20dp",
+                      "color": "#8CE8FF", "spacing": "10dp"})
+    items.append({"type": "Text", "text": body, "fontSize": "23dp",
+                  "maxLines": 11 if not (weather and match) else 7,
+                  "spacing": "14dp", "color": "#FFFFFF"})
+    return {"type": "APL", "version": "1.8", "theme": "dark",
+            "mainTemplate": {"parameters": ["payload"], "items": [{
+                "type": "Container", "width": "100%", "height": "100%",
+                "paddingLeft": "5vw", "paddingRight": "5vw",
+                "paddingTop": "4vh", "paddingBottom": "4vh",
+                "items": items}]}}
+
 
 def risposta(testo, ascolta=None, attr=None, fine=False, visual=None, apl_supported=False):
     r = {"outputSpeech": {"type": "SSML", "ssml": "<speak>%s</speak>" % escape(testo)}, "shouldEndSession": fine}
